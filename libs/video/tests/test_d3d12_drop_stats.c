@@ -12,7 +12,8 @@
 /* The fixture has no guest: none of these may be reached on its paths. */
 u8* vm_base; u32 ppu_vm_size, ppu_hle_inject_base;
 static void no_guest(const char* what) { fprintf(stderr, "FAIL fixture reached guest-side %s\n", what); exit(1); }
-CellGcmDisplayInfo* cellGcmGetDisplayBufferByFlipIndex(u32 index) { (void)index; no_guest("display buffers"); return NULL; }
+u32 cellGcmGetDisplayBufferByFlipIndex(u32 index) { (void)index; no_guest("display buffers"); return 0; }
+u32 cellGcmGetDisplayBufferOffset(u32 index) { (void)index; no_guest("display buffers"); return 0; }
 u32 cellGcmGetCurrentDisplayBufferId(void) { no_guest("display buffer id"); return 0; }
 unsigned cellGcm_flip_request_count(void) { no_guest("flip count"); return 0; }
 int cellGcm_current_scanout(u32* off, u32* pitch, u32* w, u32* h) { (void)off; (void)pitch; (void)w; (void)h; no_guest("scanout"); return 0; }

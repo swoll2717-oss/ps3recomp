@@ -274,7 +274,10 @@ s32 cellGcmSetFlipCommandWithWaitLabel(u32 bufferId, u32 labelIndex, u32 labelVa
 s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId);
 
 /* NID: 0x1BFAB6EE */
-CellGcmDisplayInfo* cellGcmGetDisplayBufferByFlipIndex(u32 index);
+u32 cellGcmGetDisplayBufferByFlipIndex(u32 index);
+
+/* Host-side query (not a guest API): display buffer offset. */
+u32 cellGcmGetDisplayBufferOffset(u32 index);
 
 /* NID: 0x8BADE8BE */
 u32 cellGcmGetCurrentDisplayBufferId(void);
@@ -333,7 +336,7 @@ s32 cellGcmIoOffsetToAddress(u32 ioOffset, u32* ea);
 u32* cellGcmGetLabelAddress(u8 index);
 
 /* NID: 0x8572ADE4 */
-CellGcmReportData* cellGcmGetReportDataAddress(u32 index);
+u32 cellGcmGetReportDataAddress(u32 index);
 
 /* NID: 0x97FC4B73 */
 u64 cellGcmGetTimeStamp(u32 index);
@@ -409,12 +412,16 @@ s32 cellGcmUnreserveIoMapSize(u32 size);
 /* VBlank counter */
 u32 cellGcmGetVBlankCount(void);
 
-/* Tile / Zcull info getters */
-CellGcmTileInfo* cellGcmGetTileInfo(u8 index);
-CellGcmZcullInfo* cellGcmGetZcullInfo(u8 index);
+/* Contract: every address-returning cellGcmSys export returns a GUEST address
+ * (u32 EA), never a host pointer. */
 
-/* Display info by index */
-CellGcmDisplayInfo* cellGcmGetDisplayInfo(u32 index);
+/* Tile / Zcull / display info getters.
+ * Each takes NO argument and returns the GUEST address of its whole array
+ * (the SDK and RPCS3 shape). They are not per-index accessors: the guest
+ * keeps the base pointer and indexes it itself. */
+u32 cellGcmGetTileInfo(void);
+u32 cellGcmGetZcullInfo(void);
+u32 cellGcmGetDisplayInfo(void);
 
 /* Default FIFO mode / command buffer */
 void cellGcmInitDefaultFifoMode(s32 mode);
@@ -453,7 +460,7 @@ s32 cellGcmSetInvalidateTile(u8 index);
 void cellGcmSortRemapEaIoAddress(void);
 
 /* Report data with location */
-CellGcmReportData* cellGcmGetReportDataAddressLocation(u32 index, u32 location);
+u32 cellGcmGetReportDataAddressLocation(u32 index, u32 location);
 u32 cellGcmGetReportDataLocation(u32 index, u32 location);
 
 

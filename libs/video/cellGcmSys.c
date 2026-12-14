@@ -378,8 +378,85 @@ static void gcm_tiles_publish(void)
 /* Zcull configuration (8 zcull regions) */
 static CellGcmZcullInfo s_zcull[CELL_GCM_MAX_ZCULL_COUNT];
 
+/* Guest-visible copies of the tile, zcull and display arrays.
+ *
+ * In libgcm all three getters return a GUEST address, not a host pointer:
+ * RPCS3 declares them `u32 cellGcmGetTileInfo(void)` (same for zcull and
+ * display) and returns tiles_addr / zculls_addr / gcm_buffers.addr(). A host
+ * pointer handed to the guest is read through vm_base as if it were a guest
+ * EA, so the title reads zeroes -- Dark Souls at 0x00DAFA24 takes the return
+ * in r11 and walks it 16 bytes at a time.
+ *
+ * The guest strides are the SDK struct sizes: CellGcmTileInfo 16 bytes,
+ * CellGcmZcullInfo 24, CellGcmDisplayInfo 16. The host structs stay as the
+ * renderer's bookkeeping copy; every setter writes both. The region sits in
+ * the reserved GCM window, well past the label/control/offset-table and codec
+ * scratch blocks. */
+#define GCM_TILE_INFO_GUEST_ADDR    (VM_HLE_INJECT_BASE + 0x800000u)
+#define GCM_ZCULL_INFO_GUEST_ADDR   (VM_HLE_INJECT_BASE + 0x801000u)
+#define GCM_DISPLAY_INFO_GUEST_ADDR (VM_HLE_INJECT_BASE + 0x802000u)
+#define GCM_TILE_INFO_GUEST_STRIDE    0x10u
+#define GCM_ZCULL_INFO_GUEST_STRIDE   0x18u
+#define GCM_DISPLAY_INFO_GUEST_STRIDE 0x10u
+
+static void gcm_tile_info_publish(u32 index)
+{
+    const CellGcmTileInfo* t = &s_tiles[index];
+    const u32 a = GCM_TILE_INFO_GUEST_ADDR + index * GCM_TILE_INFO_GUEST_STRIDE;
+    vm_write32(a +  0, t->tile);
+    vm_write32(a +  4, t->limit);
+    vm_write32(a +  8, t->pitch);
+    vm_write32(a + 12, t->format);
+}
+
+static void gcm_zcull_info_publish(u32 index)
+{
+    const CellGcmZcullInfo* z = &s_zcull[index];
+    const u32 a = GCM_ZCULL_INFO_GUEST_ADDR + index * GCM_ZCULL_INFO_GUEST_STRIDE;
+    /* Register words, packed as libgcm packs them (RPCS3 GcmZcullInfo::pack). */
+    vm_write32(a +  0, 1u | (z->zFormat << 4) | (z->aaFormat << 8));
+    vm_write32(a +  4, ((z->width >> 6) << 22) | ((z->height >> 6) << 6));
+    vm_write32(a +  8, z->cullStart & ~0xFFFu);
+    vm_write32(a + 12, z->offset);
+    vm_write32(a + 16, (z->zcullDir << 1) | (z->zcullFormat << 2) |
+                       ((z->sFunc & 0xFu) << 12) | (z->sRef << 16) |
+                       (z->sMask << 24));
+    vm_write32(a + 20, 0x2000u | (0x20u << 16));
+}
+
+static void gcm_display_info_publish(u32 index)
+{
+    const CellGcmDisplayInfo* d = &s_display_buffers[index];
+    const u32 a = GCM_DISPLAY_INFO_GUEST_ADDR + index * GCM_DISPLAY_INFO_GUEST_STRIDE;
+    vm_write32(a +  0, d->offset);
+    vm_write32(a +  4, d->pitch);
+    vm_write32(a +  8, d->width);
+    vm_write32(a + 12, d->height);
+}
+
+static void gcm_info_guest_clear(void)
+{
+    for (u32 i = 0; i < CELL_GCM_MAX_TILE_COUNT; i++) gcm_tile_info_publish(i);
+    for (u32 i = 0; i < CELL_GCM_MAX_ZCULL_COUNT; i++) gcm_zcull_info_publish(i);
+    for (u32 i = 0; i < CELL_GCM_MAX_DISPLAY_BUFFER_NUM; i++) gcm_display_info_publish(i);
+}
+
 /* Report data area (256 slots, each 16 bytes) */
 static CellGcmReportData s_report_data[CELL_GCM_MAX_REPORT_COUNT];
+
+/* Guest copy of the report data. cellGcmGetReportDataAddress and its Location
+ * twin return a GUEST address (RPCS3: label_addr + offset32(report) +
+ * index*0x10), and the guest reads the 16-byte entry itself. One 1 MB area for
+ * all 65536 entries in the GCM window, published whenever an entry changes. */
+#define GCM_REPORT_GUEST_ADDR (VM_HLE_INJECT_BASE + 0x900000u)
+static void gcm_report_publish(u32 index)
+{
+    const u32 a = GCM_REPORT_GUEST_ADDR + index * CELL_GCM_REPORT_DATA_SIZE;
+    const CellGcmReportData* r = &s_report_data[index];
+    vm_write64(a + 0, r->timestamp);
+    vm_write32(a + 8, r->value);
+    vm_write32(a + 12, r->pad);
+}
 
 /* NV4097_SET_CONTEXT_DMA_REPORT (0x1A8): where NV4097_GET_REPORT writes.
  * Local (0xFEED0000, the default): the s_report_data slots above, read back
@@ -582,6 +659,7 @@ s32 cellGcmInit(u32 cmdSize, u32 ioSize, u32 ioAddress)
     memset(s_tiles, 0, sizeof(s_tiles));
     gcm_tiles_publish();
     memset(s_zcull, 0, sizeof(s_zcull));
+    gcm_info_guest_clear();
     memset(s_report_data, 0, sizeof(s_report_data));
     s_report_dma = 0xFEED0000u;
     memset(s_labels, 0, sizeof(s_labels));
@@ -2396,6 +2474,7 @@ static void gcm_3d_method(rsx_state* st, u32 m, u32 v, int legacy_state_live, u3
         } else if (idx < CELL_GCM_MAX_REPORT_COUNT) {
             s_report_data[idx].timestamp = ts;
             s_report_data[idx].value = val;
+            gcm_report_publish(idx);
         }
     }
 }
@@ -3466,6 +3545,7 @@ s32 cellGcmSetDisplayBuffer(u32 bufferId, u32 offset, u32 pitch,
     s_display_buffers[bufferId].width  = width;
     s_display_buffers[bufferId].height = height;
     s_display_buffer_set[bufferId] = 1;
+    gcm_display_info_publish(bufferId);
 
     /* Tell the live engine too, or it has no registered scanout to present and
      * falls back to whatever surface happens to be current. Display buffers are
@@ -3712,10 +3792,20 @@ s32 cellGcmSetPrepareFlip(void* ctx, u32 bufferId)
 }
 
 /* NID: 0x1BFAB6EE */
-CellGcmDisplayInfo* cellGcmGetDisplayBufferByFlipIndex(u32 index)
+u32 cellGcmGetDisplayBufferByFlipIndex(u32 index)
 {
+    /* RPCS3 returns s32 here (and is TODO); the guest still expects a display
+     * info address, so return the GUEST address of the slot. */
     u32 id = index % CELL_GCM_MAX_DISPLAY_BUFFER_NUM;
-    return &s_display_buffers[id];
+    return GCM_DISPLAY_INFO_GUEST_ADDR + id * GCM_DISPLAY_INFO_GUEST_STRIDE;
+}
+
+/* Host-side query (not a guest API): the offset of a display buffer. The guest
+ * getter above returns an address now, so the renderer's statistics read the
+ * field here instead of dereferencing what is no longer a host pointer. */
+u32 cellGcmGetDisplayBufferOffset(u32 index)
+{
+    return s_display_buffers[index % CELL_GCM_MAX_DISPLAY_BUFFER_NUM].offset;
 }
 
 /* NID: 0x8BADE8BE */
@@ -4223,14 +4313,19 @@ u32* cellGcmGetLabelAddress(u8 index)
     return (u32*)(uintptr_t)(GCM_LABEL_GUEST_BASE + (u32)index * GCM_LABEL_STRIDE);
 }
 
+/* Contract: every address-returning cellGcmSys export returns a GUEST address
+ * (a u32 EA), never a host pointer. The guest dereferences the value through
+ * vm_base, so a host pointer reads an unrelated guest address and comes back
+ * zero. This covers labels, control register, offset table, tiles, zcull,
+ * display info, report data and notify data. */
 /* NID: 0x8572ADE4 */
-CellGcmReportData* cellGcmGetReportDataAddress(u32 index)
+u32 cellGcmGetReportDataAddress(u32 index)
 {
     if (index >= CELL_GCM_MAX_REPORT_COUNT) {
         printf("[cellGcmSys] WARNING: GetReportDataAddress index %u out of range\n", index);
-        return NULL;
+        return 0;
     }
-    return &s_report_data[index];
+    return GCM_REPORT_GUEST_ADDR + index * CELL_GCM_REPORT_DATA_SIZE;
 }
 
 /* NID: 0x97FC4B73 */
@@ -4255,6 +4350,7 @@ u64 cellGcmGetTimeStamp(u32 index)
      * We return the host timestamp in nanoseconds as a reasonable approximation.
      */
     s_report_data[index].timestamp = get_timestamp_ns();
+    gcm_report_publish(index);
     return s_report_data[index].timestamp;
 }
 
@@ -4287,6 +4383,7 @@ s32 cellGcmSetTile(u8 index, u8 location, u32 offset, u32 size,
     s_tiles[index].tile  = (location << 0) | (pitch << 8);
     s_tiles[index].limit = offset + size - 1;
     gcm_tile_publish(index);
+    gcm_tile_info_publish(index);
 
     return CELL_OK;
 }
@@ -4317,6 +4414,7 @@ s32 cellGcmSetZcull(u8 index, u32 offset, u32 width, u32 height,
     s_zcull[index].sMask       = sMask;
     s_zcull[index].bound       = 0;
 
+    gcm_zcull_info_publish(index);
     return CELL_OK;
 }
 
@@ -4439,6 +4537,7 @@ u64 cellGcmGetTimeStampLocation(u32 index, u32 location)
         return 0;
 
     s_report_data[index].timestamp = get_timestamp_ns();
+    gcm_report_publish(index);
     return s_report_data[index].timestamp;
 }
 
@@ -4561,6 +4660,7 @@ void cellGcmTerminate(void)
     memset(s_tiles, 0, sizeof(s_tiles));
     gcm_tiles_publish();
     memset(s_zcull, 0, sizeof(s_zcull));
+    gcm_info_guest_clear();
     memset(s_report_data, 0, sizeof(s_report_data));
     s_report_dma = 0xFEED0000u;
     memset(s_labels, 0, sizeof(s_labels));
@@ -4627,34 +4727,32 @@ u32 cellGcmGetVBlankCount(void)
     return s_vblank_count++;
 }
 
-/* Return tile info for a given index */
-CellGcmTileInfo* cellGcmGetTileInfo(u8 index)
+/* Address-returning exports: all of these hand back a GUEST address (see the
+ * contract above cellGcmGetReportDataAddress), never a host pointer. */
+/* NID: 0x657571F7 */
+/* u32 cellGcmGetTileInfo(void) -- no argument. Returns the GUEST address of
+ * the 15-entry, 16-byte-stride tile array. The old `u8 index` form took the
+ * caller's leftover r3 (an object pointer, low byte 40) as an index, failed
+ * the range check and returned NULL: Dark Souls then read the null slot. */
+u32 cellGcmGetTileInfo(void)
 {
-    if (index >= CELL_GCM_MAX_TILE_COUNT) {
-        printf("[cellGcmSys] WARNING: GetTileInfo index %u out of range\n", index);
-        return NULL;
-    }
-    return &s_tiles[index];
+    return GCM_TILE_INFO_GUEST_ADDR;
 }
 
-/* Return zcull info for a given index */
-CellGcmZcullInfo* cellGcmGetZcullInfo(u8 index)
+/* NID: 0xD9A0A879 */
+/* u32 cellGcmGetZcullInfo(void) -- returns the GUEST address of the
+ * 8-entry, 24-byte-stride zcull array. */
+u32 cellGcmGetZcullInfo(void)
 {
-    if (index >= CELL_GCM_MAX_ZCULL_COUNT) {
-        printf("[cellGcmSys] WARNING: GetZcullInfo index %u out of range\n", index);
-        return NULL;
-    }
-    return &s_zcull[index];
+    return GCM_ZCULL_INFO_GUEST_ADDR;
 }
 
-/* Return display buffer info by index */
-CellGcmDisplayInfo* cellGcmGetDisplayInfo(u32 index)
+/* NID: 0x0E6B0DAE */
+/* u32 cellGcmGetDisplayInfo(void) -- returns the GUEST address of the
+ * 8-entry, 16-byte-stride display array. */
+u32 cellGcmGetDisplayInfo(void)
 {
-    if (index >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM) {
-        printf("[cellGcmSys] WARNING: GetDisplayInfo index %u out of range\n", index);
-        return NULL;
-    }
-    return &s_display_buffers[index];
+    return GCM_DISPLAY_INFO_GUEST_ADDR;
 }
 
 /* Set default FIFO mode (before init) */
@@ -4792,6 +4890,7 @@ s32 cellGcmSetInvalidateTile(u8 index)
 
     s_tiles[index].bound = 0;
     memset(&s_tiles[index], 0, sizeof(CellGcmTileInfo));
+    gcm_tile_info_publish(index);
     return CELL_OK;
 }
 
@@ -4802,15 +4901,15 @@ void cellGcmSortRemapEaIoAddress(void)
 }
 
 /* Report data with location parameter */
-CellGcmReportData* cellGcmGetReportDataAddressLocation(u32 index, u32 location)
+u32 cellGcmGetReportDataAddressLocation(u32 index, u32 location)
 {
     (void)location;  /* We only have one report area */
 
     if (index >= CELL_GCM_MAX_REPORT_COUNT) {
         printf("[cellGcmSys] WARNING: GetReportDataAddressLocation index %u out of range\n", index);
-        return NULL;
+        return 0;
     }
-    return &s_report_data[index];
+    return GCM_REPORT_GUEST_ADDR + index * CELL_GCM_REPORT_DATA_SIZE;
 }
 
 /* Get report value at index with location */

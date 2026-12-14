@@ -61,14 +61,16 @@ static int g_fail;
 /* Local report slots (the default report context). */
 static int written(uint32_t slot)
 {
-    CellGcmReportData* r = cellGcmGetReportDataAddress(slot);
-    return r && r->timestamp != 0;
+    /* The getter returns a GUEST address; read the entry through the VM. */
+    const u32 r = cellGcmGetReportDataAddress(slot);
+    return r && (vm_read32(r) != 0 || vm_read32(r + 4) != 0);
 }
 
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    const uint32_t vm_size = ppu_hle_inject_base + 0x10000u;
+    /* The inject window is 16 MB and the report guest area sits at +0x900000. */
+    const uint32_t vm_size = ppu_hle_inject_base + 0x01000000u;
     vm_base = (uint8_t*)calloc(1, vm_size);
     if (!vm_base) { printf("[FAIL] guest VM alloc\n"); return 1; }
     ppu_vm_size = vm_size;

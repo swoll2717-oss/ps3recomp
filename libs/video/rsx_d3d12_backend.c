@@ -6123,8 +6123,7 @@ static void d3d12_present(void* ud, u32 buffer_id)
 
     s_d3d12_stats.flips++;
     {
-        const CellGcmDisplayInfo* di = cellGcmGetDisplayBufferByFlipIndex(buffer_id);
-        s_d3d12_stats.last_display_offset = di ? di->offset : 0;
+        s_d3d12_stats.last_display_offset = cellGcmGetDisplayBufferOffset(buffer_id);
     }
     if (s_d3d.initialized && flip_has_display) {
         s_d3d12_stats.flips_rendered++;
@@ -8103,8 +8102,8 @@ void rsx_d3d12_backend_present(void)
      * every flip skipped here with nothing logged. */
     s_d3d12_stats.flips++;
     {
-        const CellGcmDisplayInfo* di = cellGcmGetDisplayBufferByFlipIndex(cellGcmGetCurrentDisplayBufferId());
-        s_d3d12_stats.last_display_offset = di ? di->offset : 0;
+        s_d3d12_stats.last_display_offset =
+            cellGcmGetDisplayBufferOffset(cellGcmGetCurrentDisplayBufferId());
     }
     if (s_d3d.initialized && has_display) s_d3d12_stats.flips_rendered++;
     else if (s_d3d.initialized && s_d3d.draw_count) {

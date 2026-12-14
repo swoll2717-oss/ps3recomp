@@ -26,6 +26,10 @@
 extern void cellGcm_rsx_process_fifo(void);
 extern void vm_write32(uint64_t addr, uint32_t v);
 extern uint32_t vm_read32(uint64_t addr);
+/* Guest timestamp, two big-endian words: this test host has no vm_read64. */
+static uint64_t report_ts(uint32_t ea) {
+    return ((uint64_t)vm_read32(ea) << 32) | vm_read32(ea + 4);
+}
 extern uint32_t ppu_vm_size;
 extern uint32_t ppu_hle_inject_base;
 
@@ -81,7 +85,8 @@ int main(void)
     /* Up to the HLE inject window, where cellGcmSetupContext puts the control
      * register and the offset tables; calloc is lazy, so this costs address
      * space rather than memory. */
-    const uint32_t vm_size = ppu_hle_inject_base + 0x10000u;
+    /* The inject window is 16 MB and the report guest area sits at +0x900000. */
+    const uint32_t vm_size = ppu_hle_inject_base + 0x01000000u;
     vm_base = (uint8_t*)calloc(1, vm_size);
     if (!vm_base) { printf("[FAIL] guest VM alloc\n"); return 1; }
     ppu_vm_size = vm_size;
@@ -110,9 +115,11 @@ int main(void)
     CHECK(vm_read32(ctrl + 4) == g_head, "walker drained the ring (get 0x%X, put 0x%X)",
           vm_read32(ctrl + 4), g_head);
 
-    CellGcmReportData* r = cellGcmGetReportDataAddress(LOCAL_OFF / 16u);
-    CHECK(r && r->value == 0xFFFFu && r->timestamp != 0, "local report: host slot 0x%X value 0x%X",
-          LOCAL_OFF / 16u, r ? r->value : 0);
+    /* The getter returns a GUEST address; read the entry through the VM. */
+    u32 r = cellGcmGetReportDataAddress(LOCAL_OFF / 16u);
+    CHECK(r && vm_read32(r + 8) == 0xFFFFu && report_ts(r) != 0,
+          "local report: guest slot 0x%X value 0x%X",
+          LOCAL_OFF / 16u, r ? vm_read32(r + 8) : 0);
     CHECK(gr32(IO_ADDR + LOCAL_OFF) == SENTINEL && gr32(IO_ADDR + LOCAL_OFF + 8) == SENTINEL,
           "local report: guest memory at IO 0x%X untouched", LOCAL_OFF);
 
@@ -130,12 +137,12 @@ int main(void)
     CHECK(t1 != untouched && t1 < t2 && t2 < t3 && t3 < t4,
           "timestamps strictly rising: %llu < %llu < %llu < %llu",
           (unsigned long long)t1, (unsigned long long)t2, (unsigned long long)t3, (unsigned long long)t4);
-    CHECK(cellGcmGetReportDataAddress(MAIN_OFF1 / 16u) == NULL ||
-          cellGcmGetReportDataAddress(MAIN_OFF1 / 16u)->timestamp == 0,
-          "main report left the host report area alone");
+    const u32 rm = cellGcmGetReportDataAddress(MAIN_OFF1 / 16u);
+    CHECK(!rm || report_ts(rm) == 0,
+          "main report left the local report area alone");
     r = cellGcmGetReportDataAddress(LOCAL_OFF2 / 16u);
-    CHECK(r && r->value == 0xFFFFu && r->timestamp > t4 && gr32(IO_ADDR + LOCAL_OFF2) == SENTINEL,
-          "back on 0xFEED0000: host slot 0x%X written after the main reports, guest untouched",
+    CHECK(r && vm_read32(r + 8) == 0xFFFFu && report_ts(r) > t4 && gr32(IO_ADDR + LOCAL_OFF2) == SENTINEL,
+          "back on 0xFEED0000: guest slot 0x%X written after the main reports, guest untouched",
           LOCAL_OFF2 / 16u);
 
     printf("[gcm_reports] %s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);

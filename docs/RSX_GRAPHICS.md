@@ -74,7 +74,7 @@ The game interacts with the GPU through `cellGcmSys` — the PS3 SDK's RSX inter
 
 ### Labels and Reports
 - `cellGcmGetLabelAddress(index)` — Returns a guest pointer to one of 256 label slots (4 bytes each). **Must be in guest VM memory** for the game to read/write via vm_read/vm_write.
-- `cellGcmGetReportDataAddress(index)` — Returns pointer to report data (16 bytes: timestamp + value).
+- `cellGcmGetReportDataAddress(index)` — Returns the guest address of the report entry (16 bytes: timestamp + value).
 - `cellGcmGetNotifyDataAddress(index)` — Notify data area (256 slots, used by Tokyo Jungle).
 
 ### Reference
